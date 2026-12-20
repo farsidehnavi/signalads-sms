@@ -1,0 +1,418 @@
+package app.signalsms
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.text.NumberFormat
+import java.util.Locale
+
+class MainActivity : Activity() {
+    private lateinit var s: Settings
+    private val ui = Handler(Looper.getMainLooper())
+    private val nf = NumberFormat.getIntegerInstance(Locale("fa", "IR"))
+    private fun fa(n: Int): String = nf.format(n)
+
+    // numbers that came from files / the clipboard (typed ones live in the text box)
+    private val imported = ArrayList<String>()
+    private var importedInvalid = 0
+    private var importedDuplicates = 0
+
+    private lateinit var tokenEdit: EditText
+    private lateinit var senderEdit: EditText
+    private lateinit var advBox: LinearLayout
+    private lateinit var advToggle: TextView
+    private lateinit var presetSpinner: Spinner
+    private lateinit var templateEdit: EditText
+    private lateinit var styleSpinner: Spinner
+    private lateinit var numbersEdit: EditText
+    private lateinit var numbersSummary: TextView
+    private lateinit var numbersHint: TextView
+    private lateinit var messageEdit: EditText
+    private lateinit var messageInfo: TextView
+    private lateinit var btnSend: Button
+    private lateinit var btnStop: Button
+    private lateinit var progressBox: LinearLayout
+    private lateinit var progressBar: ProgressBar
+    private lateinit var progressText: TextView
+    private lateinit var noteText: TextView
+
+    private fun <T : View> v(id: Int): T = findViewById(id)
+
+    private fun EditText.onChange(block: (String) -> Unit) {
+        addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(e: Editable?) = block(e?.toString() ?: "")
+            override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+            override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+        })
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        s = Settings(this)
+
+        tokenEdit = v(R.id.tokenEdit); senderEdit = v(R.id.senderEdit)
+        advBox = v(R.id.advBox); advToggle = v(R.id.advToggle)
+        presetSpinner = v(R.id.presetSpinner); templateEdit = v(R.id.templateEdit); styleSpinner = v(R.id.styleSpinner)
+        numbersEdit = v(R.id.numbersEdit); numbersSummary = v(R.id.numbersSummary); numbersHint = v(R.id.numbersHint)
+        messageEdit = v(R.id.messageEdit); messageInfo = v(R.id.messageInfo)
+        btnSend = v(R.id.btnSend); btnStop = v(R.id.btnStop)
+        progressBox = v(R.id.progressBox); progressBar = v(R.id.progressBar)
+        progressText = v(R.id.progressText); noteText = v(R.id.noteText)
+
+        setupSettings()
+        loadNumbers()
+        setupNumbers()
+        setupMessage()
+        setupSending()
+
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        refreshNumbers()
+        refreshMessageInfo()
+    }
+
+    // ------------------------------------------------------------------ settings
+    private fun setupSettings() {
+        tokenEdit.setText(s.token)
+        senderEdit.setText(s.sender)
+        v<EditText>(R.id.urlEdit).setText(s.url)
+        v<EditText>(R.id.headerNameEdit).setText(s.headerName)
+        v<EditText>(R.id.headerPrefixEdit).setText(s.headerPrefix)
+        templateEdit.setText(s.template)
+        v<EditText>(R.id.chunkEdit).setText(s.chunk.toString())
+        v<EditText>(R.id.delayEdit).setText(s.delayMs.toString())
+
+        tokenEdit.onChange { s.token = it }
+        senderEdit.onChange { s.sender = it }
+        v<EditText>(R.id.urlEdit).onChange { s.url = it }
+        v<EditText>(R.id.headerNameEdit).onChange { s.headerName = it }
+        v<EditText>(R.id.headerPrefixEdit).onChange { s.headerPrefix = it }
+        templateEdit.onChange { s.template = it }
+        v<EditText>(R.id.chunkEdit).onChange { s.chunk = it.toIntOrNull()?.coerceIn(1, 500) ?: 1 }
+        v<EditText>(R.id.delayEdit).onChange { s.delayMs = it.toIntOrNull()?.coerceIn(0, 60000) ?: 300 }
+
+        v<CheckBox>(R.id.tokenShow).setOnCheckedChangeListener { _, shown ->
+            val sel = tokenEdit.selectionStart
+            tokenEdit.inputType = InputType.TYPE_CLASS_TEXT or
+                if (shown) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
+            tokenEdit.setSelection(sel.coerceAtLeast(0).coerceAtMost(tokenEdit.text.length))
+        }
+
+        advToggle.setOnClickListener {
+            val open = advBox.visibility != View.VISIBLE
+            advBox.visibility = if (open) View.VISIBLE else View.GONE
+            advToggle.text = if (open) "تنظیمات پیشرفته ▲" else "تنظیمات پیشرفته ▼"
+        }
+
+        val presets = listOf("قالب ۱: گیرنده‌ها به صورت فهرست (to)", "قالب ۲: یک گیرنده (to)", "قالب ۳: گیرنده‌ها (recipients)", "سفارشی")
+        presetSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, presets)
+        presetSpinner.setSelection(Settings.TEMPLATES.indexOf(s.template).let { if (it < 0) 3 else it }, false)
+        presetSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (pos < Settings.TEMPLATES.size && templateEdit.text.toString() != Settings.TEMPLATES[pos]) templateEdit.setText(Settings.TEMPLATES[pos])
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+
+        val styles = listOf("09121234567", "989121234567", "+989121234567", "9121234567")
+        styleSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, styles)
+        styleSpinner.setSelection(s.numberStyle.coerceIn(0, 3), false)
+        styleSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, view: View?, pos: Int, id: Long) { s.numberStyle = pos }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+
+        v<Button>(R.id.btnResetAdv).setOnClickListener {
+            s.resetAdvanced()
+            v<EditText>(R.id.urlEdit).setText(s.url)
+            v<EditText>(R.id.headerNameEdit).setText(s.headerName)
+            v<EditText>(R.id.headerPrefixEdit).setText(s.headerPrefix)
+            templateEdit.setText(s.template)
+            presetSpinner.setSelection(0, false)
+            styleSpinner.setSelection(0, false)
+            v<EditText>(R.id.chunkEdit).setText("1")
+            v<EditText>(R.id.delayEdit).setText("300")
+        }
+    }
+
+    // ------------------------------------------------------------------ numbers
+    private val numbersFile get() = File(filesDir, "numbers.txt")
+
+    private fun loadNumbers() {
+        numbersEdit.setText(s.typedNumbers)
+        if (numbersFile.exists()) {
+            numbersFile.readLines().filter { it.isNotBlank() }.let { imported.addAll(it) }
+        }
+    }
+
+    private fun saveNumbers() {
+        s.typedNumbers = numbersEdit.text.toString()
+        numbersFile.writeText(imported.joinToString("\n"))
+    }
+
+    override fun onStop() {
+        saveNumbers()
+        s.message = messageEdit.text.toString()
+        super.onStop()
+    }
+
+    private fun setupNumbers() {
+        numbersEdit.onChange { refreshNumbers() }
+        v<Button>(R.id.btnFile).setOnClickListener {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                    "text/plain", "text/csv", "text/comma-separated-values", "application/csv",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"))
+            }
+            startActivityForResult(i, PICK_FILE)
+        }
+        v<Button>(R.id.btnPaste).setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            if (text.isBlank()) toast("کلیپ‌بورد خالی است") else addToImported(text, "کلیپ‌بورد")
+        }
+        v<Button>(R.id.btnClear).setOnClickListener {
+            AlertDialog.Builder(this).setMessage("همه‌ی شماره‌ها پاک شوند؟")
+                .setPositiveButton("پاک کن") { _, _ ->
+                    imported.clear(); importedInvalid = 0; importedDuplicates = 0
+                    numbersEdit.setText("")
+                    saveNumbers(); refreshNumbers()
+                }.setNegativeButton("انصراف", null).show()
+        }
+    }
+
+    private fun addToImported(text: String, source: String) {
+        val p = Phones.parse(text, imported + Phones.parse(numbersEdit.text.toString()).valid)
+        imported.addAll(p.valid)
+        importedInvalid += p.invalid.size
+        importedDuplicates += p.duplicates
+        refreshNumbers()
+        toast("${fa(p.valid.size)} شماره از $source اضافه شد")
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != PICK_FILE || resultCode != RESULT_OK || data?.data == null) {
+            @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val uri = data.data!!
+        Thread {
+            try {
+                val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
+                } ?: "فایل"
+                val isZip = bytes.size > 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
+                val isOldXls = bytes.size > 4 && bytes[0] == 0xD0.toByte() && bytes[1] == 0xCF.toByte()
+                when {
+                    isOldXls -> runOnUiThread { alert("فایل .xls قدیمی پشتیبانی نمی‌شود. آن را در اکسل با «Save As» به .xlsx یا .csv تبدیل کنید.") }
+                    else -> {
+                        val text = if (isZip) Xlsx.cells(ByteArrayInputStream(bytes)).joinToString("\n")
+                                   else bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+                        runOnUiThread { addToImported(text, name) }
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { alert("خواندن فایل ناموفق بود: ${e.message}") }
+            }
+        }.start()
+    }
+
+    /** Every valid number: imported ones first, then the typed ones, without repeats. */
+    private fun allNumbers(): List<String> = LinkedHashSet<String>(imported).apply {
+        addAll(Phones.parse(numbersEdit.text.toString(), imported).valid)
+    }.toList()
+
+    private fun refreshNumbers() {
+        val typed = Phones.parse(numbersEdit.text.toString(), imported)
+        val total = imported.size + typed.valid.size
+        val invalid = importedInvalid + typed.invalid.size
+        val dups = importedDuplicates + typed.duplicates
+        numbersSummary.text = "${fa(total)} شماره‌ی معتبر" +
+            (if (invalid > 0) " — ${fa(invalid)} نامعتبر" else "") + (if (dups > 0) " — ${fa(dups)} تکراری حذف شد" else "")
+        numbersHint.text = if (imported.isNotEmpty()) "${fa(imported.size)} شماره از فایل یا کلیپ‌بورد، ${fa(typed.valid.size)} شماره تایپ‌شده" else ""
+    }
+
+    // ------------------------------------------------------------------ message
+    private fun setupMessage() {
+        messageEdit.setText(s.message)
+        messageEdit.onChange { refreshMessageInfo() }
+    }
+
+    private fun refreshMessageInfo() {
+        val info = Sms.info(messageEdit.text.toString())
+        messageInfo.text = if (info.chars == 0) "" else
+            "${fa(info.chars)} کاراکتر — ${fa(info.parts)} پیامک" + (if (info.unicode) " (متن فارسی: هر پیامک ۷۰ کاراکتر)" else "")
+    }
+
+    // ------------------------------------------------------------------ sending
+    private fun setupSending() {
+        btnSend.setOnClickListener { confirmAndSend() }
+        btnStop.setOnClickListener { SendState.stopRequested = true }
+        v<Button>(R.id.btnTest).setOnClickListener { testSend() }
+        v<Button>(R.id.btnReport).setOnClickListener { saveReport() }
+    }
+
+    private fun problem(): String? {
+        if (s.token.isBlank()) return "توکن پنل را در بخش «تنظیمات پنل» وارد کنید."
+        if (s.url.isBlank()) return "آدرس سرویس خالی است."
+        if (messageEdit.text.isBlank()) return "متن پیام را بنویسید."
+        return null
+    }
+
+    private fun confirmAndSend() {
+        problem()?.let { alert(it); return }
+        val nums = allNumbers()
+        if (nums.isEmpty()) { alert("هیچ شماره‌ی معتبری وارد نشده است."); return }
+        val msg = messageEdit.text.toString().trim()
+        val parts = Sms.info(msg).parts
+        val warn = if (s.sender.isBlank()) "\n\nتوجه: شماره‌ی فرستنده خالی است." else ""
+        AlertDialog.Builder(this)
+            .setTitle("ارسال پیامک")
+            .setMessage("پیام برای ${fa(nums.size)} شماره ارسال شود؟\nهر پیام ${fa(parts)} پیامک حساب می‌شود، یعنی حدود ${fa(nums.size * parts)} پیامک از اعتبار شما کم می‌شود.$warn")
+            .setPositiveButton("ارسال") { _, _ ->
+                SendState.begin(nums, msg)
+                val i = Intent(this, SendService::class.java)
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                render()
+            }
+            .setNegativeButton("انصراف", null).show()
+    }
+
+    private fun testSend() {
+        problem()?.let { alert(it); return }
+        val input = EditText(this).apply {
+            hint = "شماره‌ی موبایل، مثلاً 09121234567"
+            inputType = InputType.TYPE_CLASS_PHONE
+            textDirection = View.TEXT_DIRECTION_LTR
+            setText(allNumbers().firstOrNull() ?: "")
+            setPadding(48, 32, 48, 32)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("ارسال آزمایشی")
+            .setMessage("پیام فقط به همین یک شماره فرستاده می‌شود. جواب خام سرویس هم نشان داده می‌شود.")
+            .setView(input)
+            .setPositiveButton("ارسال") { _, _ ->
+                val n = Phones.normalize(input.text.toString())
+                if (n == null) { alert("شماره‌ی واردشده معتبر نیست."); return@setPositiveButton }
+                val msg = messageEdit.text.toString().trim()
+                toast("در حال ارسال...")
+                Thread {
+                    val json = Body.build(s.template, s.sender, listOf(Phones.format(n, s.numberStyle)), msg)
+                    val r = Net.post(s.url, s.headerName, s.headerPrefix + s.token, json)
+                    val kind = Reply.classify(r.code, r.body)
+                    val verdict = when {
+                        r.code == 0 -> "پاسخی نیامد: ${r.error}"
+                        kind == Kind.OK -> "درخواست پذیرفته شد (کد ${r.code})."
+                        kind == Kind.AUTH -> "توکن نامعتبر است یا دسترسی ندارد (کد ${r.code})."
+                        kind == Kind.CREDIT -> "اعتبار کافی نیست (کد ${r.code})."
+                        else -> "ناموفق (کد ${r.code})."
+                    }
+                    runOnUiThread { alert("$verdict\n\nپاسخ سرویس:\n${r.body.ifBlank { "(خالی)" }}\n\nدرخواست ارسال‌شده:\n$json") }
+                }.start()
+            }
+            .setNegativeButton("انصراف", null).show()
+    }
+
+    private val poll = object : Runnable {
+        override fun run() { render(); ui.postDelayed(this, 500) }
+    }
+
+    override fun onResume() { super.onResume(); ui.post(poll) }
+    override fun onPause() { ui.removeCallbacks(poll); super.onPause() }
+
+    private fun render() {
+        val st = SendState
+        btnSend.visibility = if (st.running) View.GONE else View.VISIBLE
+        btnStop.visibility = if (st.running) View.VISIBLE else View.GONE
+        progressBox.visibility = if (st.total > 0) View.VISIBLE else View.GONE
+        if (st.total == 0) return
+        progressBar.progress = (st.done.toLong() * 1000 / st.total).toInt()
+        progressText.text = "${fa(st.done)} از ${fa(st.total)} — موفق ${fa(st.ok)}، ناموفق ${fa(st.failed)}"
+        val (text, color) = when {
+            st.fatal.isNotEmpty() -> "متوقف شد: ${st.fatal}" to "#B3261E"
+            st.finished && st.stopRequested -> "ارسال متوقف شد. ${fa(st.total - st.done)} شماره ارسال نشده ماند." to "#8A5A00"
+            st.finished && st.failed > 0 -> "ارسال تمام شد، اما ${fa(st.failed)} شماره ناموفق بود. آخرین خطا: ${st.note}" to "#B3261E"
+            st.finished -> "ارسال با موفقیت تمام شد." to "#1B7A3D"
+            else -> st.note to "#5D6B79"
+        }
+        noteText.text = text
+        noteText.setTextColor(Color.parseColor(color))
+    }
+
+    private fun saveReport() {
+        val st = SendState
+        if (st.total == 0) { toast("گزارشی وجود ندارد"); return }
+        val sb = StringBuilder("\uFEFFnumber,status,detail\r\n")
+        for (n in st.numbers) {
+            val status = when {
+                st.okSet.contains(n) -> "sent"
+                st.failures.containsKey(n) -> "failed"
+                else -> "not_sent"
+            }
+            val detail = (st.failures[n] ?: "").replace("\"", "\"\"")
+            sb.append(n).append(',').append(status).append(",\"").append(detail).append("\"\r\n")
+        }
+        val name = "sms-report-${System.currentTimeMillis() / 1000}.csv"
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.MIME_TYPE, "text/csv")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/SignalSMS")
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw RuntimeException("cannot create file")
+                contentResolver.openOutputStream(uri)!!.use { it.write(sb.toString().toByteArray(Charsets.UTF_8)) }
+                toast("ذخیره شد: Downloads/SignalSMS/$name")
+            } else {
+                val f = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), name)
+                f.writeText(sb.toString())
+                toast("ذخیره شد: ${f.absolutePath}")
+            }
+        } catch (e: Exception) {
+            alert("ذخیره‌ی گزارش ناموفق بود: ${e.message}")
+        }
+    }
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+
+    private fun alert(t: String) {
+        AlertDialog.Builder(this).setMessage(t).setPositiveButton("باشه", null).show()
+    }
+
+    companion object {
+        private const val PICK_FILE = 41
+    }
+}
