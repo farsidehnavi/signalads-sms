@@ -133,7 +133,12 @@ class MainActivity : Activity() {
             advToggle.text = if (open) "تنظیمات پیشرفته ▲" else "تنظیمات پیشرفته ▼"
         }
 
-        val presets = listOf("قالب ۱: گیرنده‌ها به صورت فهرست (to)", "قالب ۲: یک گیرنده (to)", "قالب ۳: گیرنده‌ها (recipients)", "سفارشی")
+        val presets = listOf(
+            "قالب ۱: numbers (توصیه‌شده – Transmitor)",
+            "قالب ۲: یک گیرنده در numbers",
+            "قالب ۳: قدیمی (to)",
+            "سفارشی"
+        )
         presetSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, presets)
         presetSpinner.setSelection(Settings.TEMPLATES.indexOf(s.template).let { if (it < 0) 3 else it }, false)
         presetSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -158,8 +163,8 @@ class MainActivity : Activity() {
             v<EditText>(R.id.headerPrefixEdit).setText(s.headerPrefix)
             templateEdit.setText(s.template)
             presetSpinner.setSelection(0, false)
-            styleSpinner.setSelection(0, false)
-            v<EditText>(R.id.chunkEdit).setText("1")
+            styleSpinner.setSelection(1, false)  // 98... format
+            v<EditText>(R.id.chunkEdit).setText("100")
             v<EditText>(R.id.delayEdit).setText("300")
         }
     }

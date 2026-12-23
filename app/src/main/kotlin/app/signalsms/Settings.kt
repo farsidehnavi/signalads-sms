@@ -15,25 +15,33 @@ class Settings(ctx: Context) {
     var headerName: String get() = str("headerName", "Authorization"); set(v) = put("headerName", v.trim())
     var headerPrefix: String get() = str("headerPrefix", "Bearer "); set(v) = put("headerPrefix", v)
     var template: String get() = str("template", TEMPLATES[0]); set(v) = put("template", v)
-    var numberStyle: Int get() = p.getInt("numberStyle", 0); set(v) = p.edit().putInt("numberStyle", v).apply()
-    var chunk: Int get() = p.getInt("chunk", 1); set(v) = p.edit().putInt("chunk", v).apply()
+    // Default 1 = 98... format (recommended by Transmitor API)
+    var numberStyle: Int get() = p.getInt("numberStyle", 1); set(v) = p.edit().putInt("numberStyle", v).apply()
+    // Default chunk 100 – Transmitor accepts many numbers per request
+    var chunk: Int get() = p.getInt("chunk", 100); set(v) = p.edit().putInt("chunk", v).apply()
     var delayMs: Int get() = p.getInt("delayMs", 300); set(v) = p.edit().putInt("delayMs", v).apply()
     var message: String get() = str("message", ""); set(v) = put("message", v)
     var typedNumbers: String get() = str("typedNumbers", ""); set(v) = put("typedNumbers", v)
 
     fun resetAdvanced() {
         url = DEFAULT_URL; headerName = "Authorization"; headerPrefix = "Bearer "
-        template = TEMPLATES[0]; numberStyle = 0; chunk = 1; delayMs = 300
+        template = TEMPLATES[0]; numberStyle = 1; chunk = 100; delayMs = 300
     }
 
     companion object {
         const val DEFAULT_URL = "https://transmitor.signalads.com/api_v1/sms/send"
 
-        /** Ready-made request bodies. The panel's own documentation shows which one it expects. */
+        /**
+         * Request body templates matching the Transmitor API (SimpleSendRequestSchema).
+         * Correct field is "numbers" (array of strings), not "to".
+         */
         val TEMPLATES = listOf(
-            "{\n  \"from\": \"{from}\",\n  \"to\": {to_json},\n  \"message\": \"{message}\"\n}",
-            "{\n  \"from\": \"{from}\",\n  \"to\": \"{to}\",\n  \"message\": \"{message}\"\n}",
-            "{\n  \"from\": \"{from}\",\n  \"recipients\": {to_json},\n  \"message\": \"{message}\"\n}"
+            // Correct Transmitor bulk format
+            "{\n  \"from\": \"{from}\",\n  \"numbers\": {to_json},\n  \"message\": \"{message}\"\n}",
+            // Single recipient still sent as a one-element numbers array
+            "{\n  \"from\": \"{from}\",\n  \"numbers\": [\"{to}\"],\n  \"message\": \"{message}\"\n}",
+            // Legacy template kept for older panels
+            "{\n  \"from\": \"{from}\",\n  \"to\": {to_json},\n  \"message\": \"{message}\"\n}"
         )
     }
 }
