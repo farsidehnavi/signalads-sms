@@ -64,65 +64,60 @@ class SendService : Service() {
         val s = Settings(this)
         val st = SendState
         val nm = getSystemService(NotificationManager::class.java)
-        val chunk = s.chunk.coerceAtLeast(1)
-        val delay = s.delayMs.coerceAtLeast(0).toLong()
-        var consecutive = 0
-        var lastNotify = 0L
-        var i = 0
         try {
-            while (i < st.numbers.size && !st.stopRequested && st.fatal.isEmpty()) {
-                val batch = st.numbers.subList(i, minOf(i + chunk, st.numbers.size))
-                val json = Body.build(s.template, s.sender, batch.map { Phones.format(it, s.numberStyle) }, st.message)
-                val header = s.headerPrefix + s.token
+            // Send ALL numbers in a single API request (Transmitor supports bulk).
+            val batch = st.numbers
+            st.note = "در حال ارسال همه شماره‌ها در یک درخواست..."
+            nm.notify(1, notification("${fa(0)} از ${fa(st.total)}", 0, st.total, true))
 
-                var res = Net.post(s.url, s.headerName, header, json)
-                var kind = Reply.classify(res.code, res.body)
-                var tries = 0
-                while (!st.stopRequested && ((res.code == 0 && tries < 3) || (kind == Kind.RATE && tries < 6))) {
-                    tries++
-                    st.note = if (res.code == 0) "\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647\u060C \u062A\u0644\u0627\u0634 \u062F\u0648\u0628\u0627\u0631\u0647 (${fa(tries)})..."
-                              else "\u067E\u0646\u0644 \u0645\u06CC\u200C\u06AF\u0648\u06CC\u062F \u06A9\u0645\u06CC \u0635\u0628\u0631 \u06A9\u0646\u06CC\u062F..."
-                    val wait = if (res.code == 0) 2000L * tries else maxOf(res.retryAfter, 5) * 1000L
-                    try { Thread.sleep(wait) } catch (_: InterruptedException) {}
-                    res = Net.post(s.url, s.headerName, header, json)
-                    kind = Reply.classify(res.code, res.body)
-                }
-                if (st.stopRequested) break
+            val json = Body.build(s.template, s.sender, batch.map { Phones.format(it, s.numberStyle) }, st.message)
+            val header = s.headerPrefix + s.token
 
-                val detail = if (res.code == 0) "\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647: ${res.error}" else "\u06A9\u062F ${res.code}: ${res.body.replace('\n', ' ').take(160)}"
+            var res = Net.post(s.url, s.headerName, header, json)
+            var kind = Reply.classify(res.code, res.body)
+            var tries = 0
+            while (!st.stopRequested && ((res.code == 0 && tries < 3) || (kind == Kind.RATE && tries < 6))) {
+                tries++
+                st.note = if (res.code == 0) "خطای شبکه، تلاش دوباره (${fa(tries)})..."
+                          else "پنل می‌گوید کمی صبر کنید..."
+                nm.notify(1, notification(st.note, 0, st.total, true))
+                val wait = if (res.code == 0) 2000L * tries else maxOf(res.retryAfter, 5) * 1000L
+                try { Thread.sleep(wait) } catch (_: InterruptedException) {}
+                res = Net.post(s.url, s.headerName, header, json)
+                kind = Reply.classify(res.code, res.body)
+            }
+
+            if (st.stopRequested) {
+                st.note = "ارسال لغو شد."
+            } else {
+                val detail = if (res.code == 0) "خطای شبکه: ${res.error}" else "کد ${res.code}: ${res.body.replace('\n', ' ').take(160)}"
                 when {
                     res.code != 0 && kind == Kind.OK -> {
-                        st.ok += batch.size; st.okSet.addAll(batch); consecutive = 0; st.note = ""
+                        st.ok = batch.size
+                        st.okSet.addAll(batch)
+                        st.done = batch.size
+                        st.note = ""
                     }
-                    kind == Kind.AUTH -> st.fatal = "\u062A\u0648\u06A9\u0646 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A \u06CC\u0627 \u062F\u0633\u062A\u0631\u0633\u06CC \u0646\u062F\u0627\u0631\u062F. \u062A\u0648\u06A9\u0646 \u0631\u0627 \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F. ($detail)"
-                    kind == Kind.CREDIT -> st.fatal = "\u0627\u0639\u062A\u0628\u0627\u0631 \u067E\u0646\u0644 \u06A9\u0627\u0641\u06CC \u0646\u06CC\u0633\u062A. ($detail)"
+                    kind == Kind.AUTH -> st.fatal = "توکن نامعتبر است یا دسترسی ندارید. توکن را در تنظیمات بررسی کنید. ($detail)"
+                    kind == Kind.CREDIT -> st.fatal = "اعتبار پنل کافی نیست. ($detail)"
                     else -> {
-                        st.failed += batch.size
+                        st.failed = batch.size
                         for (n in batch) if (st.failures.size < 20000) st.failures[n] = detail
+                        st.done = batch.size
                         st.note = detail
-                        consecutive++
-                        if (consecutive >= 10) st.fatal = "\u06F1\u06F0 \u062E\u0637\u0627\u06CC \u067E\u0634\u062A\u200C\u0633\u0631\u0647\u0645\u061B \u0627\u0631\u0633\u0627\u0644 \u0645\u062A\u0648\u0642\u0641 \u0634\u062F. \u0622\u062E\u0631\u06CC\u0646 \u062E\u0637\u0627: $detail"
+                        st.fatal = "ارسال ناموفق بود. $detail"
                     }
                 }
-                if (st.fatal.isEmpty()) {
-                    st.done += batch.size
-                    i += batch.size
-                }
-                val now = System.currentTimeMillis()
-                if (now - lastNotify > 1000) {
-                    lastNotify = now
-                    nm.notify(1, notification("${fa(st.done)} \u0627\u0632 ${fa(st.total)}", st.done, st.total, true))
-                }
-                if (delay > 0 && i < st.numbers.size) try { Thread.sleep(delay) } catch (_: InterruptedException) {}
             }
+            nm.notify(1, notification("${fa(st.done)} از ${fa(st.total)}", st.done, st.total, true))
         } catch (e: Exception) {
-            st.fatal = "\u062E\u0637\u0627\u06CC \u0646\u0627\u0645\u0646\u062A\u0638\u0631\u0647: ${e.message ?: e.javaClass.simpleName}"
+            st.fatal = "خطای نامنتظره: ${e.message ?: e.javaClass.simpleName}"
         } finally {
             st.running = false
             st.finished = true
             wake?.release()
-            val summary = "\u0645\u0648\u0641\u0642 ${fa(st.ok)}\u060C \u0646\u0627\u0645\u0648\u0641\u0642 ${fa(st.failed)} \u0627\u0632 ${fa(st.total)}"
-            nm.notify(2, notification(if (st.fatal.isNotEmpty()) "\u0645\u062A\u0648\u0642\u0641 \u0634\u062F: $summary" else "\u062A\u0645\u0627\u0645 \u0634\u062F: $summary", st.done, st.total, false))
+            val summary = "موفق ${fa(st.ok)}، ناموفق ${fa(st.failed)} از ${fa(st.total)}"
+            nm.notify(2, notification(if (st.fatal.isNotEmpty()) "متوقف شد: $summary" else "تمام شد: $summary", st.done, st.total, false))
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
