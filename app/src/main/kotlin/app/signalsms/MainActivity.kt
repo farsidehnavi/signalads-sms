@@ -277,9 +277,15 @@ class MainActivity : Activity() {
     }
 
     private fun refreshMessageInfo() {
-        val info = Sms.info(messageEdit.text.toString())
-        messageInfo.text = if (info.chars == 0) "" else
+        val text = messageEdit.text.toString()
+        val info = Sms.info(text)
+        val base = if (info.chars == 0) "" else
             "${fa(info.chars)} کاراکتر — ${fa(info.parts)} پیامک" + (if (info.unicode) " (متن فارسی: هر پیامک ۷۰ کاراکتر)" else "")
+        val suffixWarn = if (text.isNotBlank() && !hasUnsubscribeSuffix(text))
+            (if (base.isEmpty()) "" else "\n") + "⚠ پیام باید با «لغو 11» تمام شود"
+        else ""
+        messageInfo.text = base + suffixWarn
+        messageInfo.setTextColor(if (suffixWarn.isNotEmpty()) Color.parseColor("#B3261E") else Color.parseColor("#5C5C5C"))
     }
 
     // ------------------------------------------------------------------ sending
@@ -290,10 +296,18 @@ class MainActivity : Activity() {
         v<Button>(R.id.btnReport).setOnClickListener { saveReport() }
     }
 
+    /** True when message ends with the required unsubscribe text (لغو 11 / لغو ۱۱). */
+    private fun hasUnsubscribeSuffix(msg: String): Boolean {
+        val t = Digits.ascii(msg.trimEnd())
+        return t.endsWith("لغو 11") || t.endsWith("لغو11")
+    }
+
     private fun problem(): String? {
         if (s.token.isBlank()) return "توکن پنل را در بخش «تنظیمات پنل» وارد کنید."
         if (s.url.isBlank()) return "آدرس سرویس خالی است."
         if (messageEdit.text.isBlank()) return "متن پیام را بنویسید."
+        if (!hasUnsubscribeSuffix(messageEdit.text.toString()))
+            return "متن پیام باید با «لغو 11» تمام شود (الزام پنل سیگنال)."
         return null
     }
 
