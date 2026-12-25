@@ -48,11 +48,12 @@ object SendState {
     @Volatile var fatal = ""
     @Volatile var numbers: List<String> = emptyList()
     @Volatile var message = ""
+    @Volatile var channel = 0  // 0=SMS 1=Voice 2=Social
     val okSet: MutableSet<String> = Collections.synchronizedSet(HashSet())
     val failures: MutableMap<String, String> = Collections.synchronizedMap(LinkedHashMap())
 
-    fun begin(nums: List<String>, text: String) {
-        numbers = nums; message = text
+    fun begin(nums: List<String>, text: String, ch: Int = 0) {
+        numbers = nums; message = text; channel = ch
         total = nums.size; done = 0; ok = 0; failed = 0
         note = ""; fatal = ""; finished = false; stopRequested = false; running = true
         okSet.clear(); failures.clear()

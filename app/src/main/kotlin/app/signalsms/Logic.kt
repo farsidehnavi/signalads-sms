@@ -95,6 +95,37 @@ object Body {
                 else -> esc(message)
             }
         }
+
+    /** Voice: POST /api_v1/audio/{audio_id}/send — AudioSendRequestSchema */
+    fun buildVoice(receptors: List<String>): String {
+        val arr = receptors.joinToString(",", "[", "]") { "\"" + esc(it) + "\"" }
+        return "{\n  \"receptors\": $arr\n}"
+    }
+
+    /**
+     * Social: POST /api_v1/social/send — SocialMediaSendRequestSchema
+     * At least one of message or file_id is required by the panel.
+     */
+    fun buildSocial(
+        gateway: String,
+        serviceId: Int,
+        recipients: List<String>,
+        message: String?,
+        fileId: Int?
+    ): String = buildString {
+        append("{\n")
+        append("  \"gateway\": \"").append(esc(gateway)).append("\",\n")
+        append("  \"service_id\": ").append(serviceId).append(",\n")
+        append("  \"recipients\": ")
+        append(recipients.joinToString(",", "[", "]") { "\"" + esc(it) + "\"" })
+        if (!message.isNullOrBlank()) {
+            append(",\n  \"message\": \"").append(esc(message)).append("\"")
+        }
+        if (fileId != null) {
+            append(",\n  \"file_id\": ").append(fileId)
+        }
+        append("\n}")
+    }
 }
 
 enum class Kind { OK, AUTH, CREDIT, RATE, FAIL }

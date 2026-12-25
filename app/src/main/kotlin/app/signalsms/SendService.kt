@@ -27,10 +27,10 @@ class SendService : Service() {
             return START_NOT_STICKY
         }
         if (Build.VERSION.SDK_INT >= 26) {
-            val ch = NotificationChannel("send", "\u0627\u0631\u0633\u0627\u0644 \u067E\u06CC\u0627\u0645\u06A9", NotificationManager.IMPORTANCE_LOW)
+            val ch = NotificationChannel("send", "ارسال پیام", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
         }
-        val first = notification("\u062F\u0631 \u062D\u0627\u0644 \u0622\u0645\u0627\u062F\u0647\u200C\u0633\u0627\u0632\u06CC...", 0, 0, true)
+        val first = notification("در حال آماده‌سازی...", 0, 0, true)
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, first, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1, first)
         if (!SendState.running) {
@@ -48,14 +48,14 @@ class SendService : Service() {
         @Suppress("DEPRECATION")
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "send") else Notification.Builder(this)
         b.setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("\u0627\u0631\u0633\u0627\u0644 \u067E\u06CC\u0627\u0645\u06A9 \u06AF\u0631\u0648\u0647\u06CC")
+            .setContentTitle("ارسال گروهی")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(ongoing)
         if (ongoing && total > 0) b.setProgress(total, done, false)
         if (ongoing) {
             val stop = PendingIntent.getService(this, 1, Intent(this, SendService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE)
-            b.addAction(Notification.Action.Builder(null, "\u062A\u0648\u0642\u0641", stop).build())
+            b.addAction(Notification.Action.Builder(null, "توقف", stop).build())
         }
         return b.build()
     }
@@ -65,15 +65,28 @@ class SendService : Service() {
         val st = SendState
         val nm = getSystemService(NotificationManager::class.java)
         try {
-            // Send ALL numbers in a single API request (Transmitor supports bulk).
             val batch = st.numbers
             st.note = "در حال ارسال همه شماره‌ها در یک درخواست..."
             nm.notify(1, notification("${fa(0)} از ${fa(st.total)}", 0, st.total, true))
 
-            val json = Body.build(s.template, s.sender, batch.map { Phones.format(it, s.numberStyle) }, st.message)
+            val formatted = batch.map { Phones.format(it, s.numberStyle) }
+            val (url, json) = when (st.channel) {
+                1 -> { // Voice
+                    s.voiceUrl() to Body.buildVoice(formatted)
+                }
+                2 -> { // Social
+                    val sid = s.serviceId.toIntOrNull() ?: 0
+                    val fid = s.fileId.trim().toIntOrNull()
+                    val msg = st.message.ifBlank { null }
+                    s.socialUrl() to Body.buildSocial(s.gateway, sid, formatted, msg, fid)
+                }
+                else -> { // SMS
+                    s.smsUrl() to Body.build(s.template, s.sender, formatted, st.message)
+                }
+            }
             val header = s.headerPrefix + s.token
 
-            var res = Net.post(s.url, s.headerName, header, json)
+            var res = Net.post(url, s.headerName, header, json)
             var kind = Reply.classify(res.code, res.body)
             var tries = 0
             while (!st.stopRequested && ((res.code == 0 && tries < 3) || (kind == Kind.RATE && tries < 6))) {
@@ -83,7 +96,7 @@ class SendService : Service() {
                 nm.notify(1, notification(st.note, 0, st.total, true))
                 val wait = if (res.code == 0) 2000L * tries else maxOf(res.retryAfter, 5) * 1000L
                 try { Thread.sleep(wait) } catch (_: InterruptedException) {}
-                res = Net.post(s.url, s.headerName, header, json)
+                res = Net.post(url, s.headerName, header, json)
                 kind = Reply.classify(res.code, res.body)
             }
 

@@ -48,6 +48,13 @@ class MainActivity : Activity() {
 
     private lateinit var tokenEdit: EditText
     private lateinit var senderEdit: EditText
+    private lateinit var channelSpinner: Spinner
+    private lateinit var voiceBox: LinearLayout
+    private lateinit var socialBox: LinearLayout
+    private lateinit var audioIdEdit: EditText
+    private lateinit var gatewayEdit: EditText
+    private lateinit var serviceIdEdit: EditText
+    private lateinit var fileIdEdit: EditText
     private lateinit var advBox: LinearLayout
     private lateinit var advToggle: TextView
     private lateinit var presetSpinner: Spinner
@@ -81,6 +88,10 @@ class MainActivity : Activity() {
         s = Settings(this)
 
         tokenEdit = v(R.id.tokenEdit); senderEdit = v(R.id.senderEdit)
+        channelSpinner = v(R.id.channelSpinner)
+        voiceBox = v(R.id.voiceBox); socialBox = v(R.id.socialBox)
+        audioIdEdit = v(R.id.audioIdEdit)
+        gatewayEdit = v(R.id.gatewayEdit); serviceIdEdit = v(R.id.serviceIdEdit); fileIdEdit = v(R.id.fileIdEdit)
         advBox = v(R.id.advBox); advToggle = v(R.id.advToggle)
         presetSpinner = v(R.id.presetSpinner); templateEdit = v(R.id.templateEdit); styleSpinner = v(R.id.styleSpinner)
         numbersEdit = v(R.id.numbersEdit); numbersSummary = v(R.id.numbersSummary); numbersHint = v(R.id.numbersHint)
@@ -104,6 +115,22 @@ class MainActivity : Activity() {
     private fun setupSettings() {
         tokenEdit.setText(s.token)
         senderEdit.setText(s.sender)
+        audioIdEdit.setText(s.audioId)
+        gatewayEdit.setText(s.gateway)
+        serviceIdEdit.setText(s.serviceId)
+        fileIdEdit.setText(s.fileId)
+
+        channelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, Settings.CHANNEL_LABELS)
+        channelSpinner.setSelection(s.channel.coerceIn(0, 2), false)
+        channelSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                s.channel = pos
+                applyChannelUi()
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        applyChannelUi()
+
         v<EditText>(R.id.urlEdit).setText(s.url)
         v<EditText>(R.id.headerNameEdit).setText(s.headerName)
         v<EditText>(R.id.headerPrefixEdit).setText(s.headerPrefix)
@@ -113,6 +140,10 @@ class MainActivity : Activity() {
 
         tokenEdit.onChange { s.token = it }
         senderEdit.onChange { s.sender = it }
+        audioIdEdit.onChange { s.audioId = it }
+        gatewayEdit.onChange { s.gateway = it }
+        serviceIdEdit.onChange { s.serviceId = it }
+        fileIdEdit.onChange { s.fileId = it }
         v<EditText>(R.id.urlEdit).onChange { s.url = it }
         v<EditText>(R.id.headerNameEdit).onChange { s.headerName = it }
         v<EditText>(R.id.headerPrefixEdit).onChange { s.headerPrefix = it }
@@ -302,12 +333,38 @@ class MainActivity : Activity() {
         return t.endsWith("لغو 11") || t.endsWith("لغو11")
     }
 
+    private fun applyChannelUi() {
+        val ch = s.channel
+        voiceBox.visibility = if (ch == 1) View.VISIBLE else View.GONE
+        socialBox.visibility = if (ch == 2) View.VISIBLE else View.GONE
+        // SMS-only advanced template section still available for all, but message rules differ
+        messageEdit.isEnabled = ch != 1
+        if (ch == 1) messageInfo.text = "پیام صوتی از audio_id از پیش آپلود‌شده پخش می‌شود؛ متن لازم نیست."
+        else refreshMessageInfo()
+    }
+
     private fun problem(): String? {
         if (s.token.isBlank()) return "توکن پنل را در بخش «تنظیمات پنل» وارد کنید."
-        if (s.url.isBlank()) return "آدرس سرویس خالی است."
-        if (messageEdit.text.isBlank()) return "متن پیام را بنویسید."
-        if (!hasUnsubscribeSuffix(messageEdit.text.toString()))
-            return "متن پیام باید با «لغو 11» تمام شود (الزام پنل سیگنال)."
+        when (s.channel) {
+            1 -> { // Voice
+                if (s.audioId.isBlank()) return "شناسه فایل صوتی (audio_id) را وارد کنید."
+                if (s.audioId.toIntOrNull() == null) return "audio_id باید عدد باشد."
+            }
+            2 -> { // Social
+                if (s.gateway.isBlank()) return "Gateway را وارد کنید (مثلاً bale یا rubika)."
+                if (s.serviceId.toIntOrNull() == null) return "Service ID باید عدد معتبر باشد."
+                val hasMsg = messageEdit.text.toString().isNotBlank()
+                val hasFile = s.fileId.trim().isNotEmpty()
+                if (!hasMsg && !hasFile) return "برای شبکه اجتماعی یا متن پیام یا File ID لازم است."
+                if (hasFile && s.fileId.toIntOrNull() == null) return "File ID باید عدد باشد."
+            }
+            else -> { // SMS
+                if (s.url.isBlank()) return "آدرس سرویس خالی است."
+                if (messageEdit.text.isBlank()) return "متن پیام را بنویسید."
+                if (!hasUnsubscribeSuffix(messageEdit.text.toString()))
+                    return "متن پیام باید با «لغو 11» تمام شود (الزام پنل سیگنال)."
+            }
+        }
         return null
     }
 
@@ -322,7 +379,7 @@ class MainActivity : Activity() {
             .setTitle("ارسال پیامک")
             .setMessage("پیام برای ${fa(nums.size)} شماره ارسال شود؟\nهر پیام ${fa(parts)} پیامک حساب می‌شود، یعنی حدود ${fa(nums.size * parts)} پیامک از اعتبار شما کم می‌شود.$warn")
             .setPositiveButton("ارسال") { _, _ ->
-                SendState.begin(nums, msg)
+                SendState.begin(nums, msg, s.channel)
                 val i = Intent(this, SendService::class.java)
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
                 render()
@@ -349,8 +406,17 @@ class MainActivity : Activity() {
                 val msg = messageEdit.text.toString().trim()
                 toast("در حال ارسال...")
                 Thread {
-                    val json = Body.build(s.template, s.sender, listOf(Phones.format(n, s.numberStyle)), msg)
-                    val r = Net.post(s.url, s.headerName, s.headerPrefix + s.token, json)
+                    val formatted = listOf(Phones.format(n, s.numberStyle))
+                    val (url, json) = when (s.channel) {
+                        1 -> s.voiceUrl() to Body.buildVoice(formatted)
+                        2 -> {
+                            val sid = s.serviceId.toIntOrNull() ?: 0
+                            val fid = s.fileId.trim().toIntOrNull()
+                            s.socialUrl() to Body.buildSocial(s.gateway, sid, formatted, msg.ifBlank { null }, fid)
+                        }
+                        else -> s.smsUrl() to Body.build(s.template, s.sender, formatted, msg)
+                    }
+                    val r = Net.post(url, s.headerName, s.headerPrefix + s.token, json)
                     val kind = Reply.classify(r.code, r.body)
                     val verdict = when {
                         r.code == 0 -> "پاسخی نیامد: ${r.error}"
