@@ -33,6 +33,31 @@ class Settings(ctx: Context) {
     var serviceId: String get() = str("serviceId", ""); set(v) = put("serviceId", v.trim())
     var fileId: String get() = str("fileId", ""); set(v) = put("fileId", v.trim())
 
+    /** Recent media IDs: "id|label" lines, newest first. */
+    var audioHistory: String get() = str("audioHistory", ""); set(v) = put("audioHistory", v)
+    var fileHistory: String get() = str("fileHistory", ""); set(v) = put("fileHistory", v)
+
+    fun rememberAudio(id: String, label: String = "") {
+        val clean = id.trim(); if (clean.isEmpty()) return
+        val lines = audioHistory.lines().filter { it.isNotBlank() && !it.startsWith("$clean|") && it != clean }
+        audioHistory = (listOf(if (label.isBlank()) clean else "$clean|$label") + lines).take(20).joinToString("
+")
+    }
+    fun rememberFile(id: String, label: String = "") {
+        val clean = id.trim(); if (clean.isEmpty()) return
+        val lines = fileHistory.lines().filter { it.isNotBlank() && !it.startsWith("$clean|") && it != clean }
+        fileHistory = (listOf(if (label.isBlank()) clean else "$clean|$label") + lines).take(20).joinToString("
+")
+    }
+    fun audioHistoryList(): List<Pair<String, String>> =
+        audioHistory.lines().filter { it.isNotBlank() }.map {
+            val p = it.split('|', limit = 2); p[0] to p.getOrNull(1).orEmpty()
+        }
+    fun fileHistoryList(): List<Pair<String, String>> =
+        fileHistory.lines().filter { it.isNotBlank() }.map {
+            val p = it.split('|', limit = 2); p[0] to p.getOrNull(1).orEmpty()
+        }
+
     fun resetAdvanced() {
         url = DEFAULT_SMS_URL; headerName = "Authorization"; headerPrefix = "Bearer "
         template = TEMPLATES[0]; numberStyle = 1; chunk = 100; delayMs = 300

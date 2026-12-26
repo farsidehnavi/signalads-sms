@@ -141,6 +141,8 @@ class MainActivity : Activity() {
         tokenEdit.onChange { s.token = it }
         senderEdit.onChange { s.sender = it }
         audioIdEdit.onChange { s.audioId = it }
+        v<Button>(R.id.btnAudioHistory).setOnClickListener { pickFromHistory(true) }
+        v<Button>(R.id.btnFileHistory).setOnClickListener { pickFromHistory(false) }
         gatewayEdit.onChange { s.gateway = it }
         serviceIdEdit.onChange { s.serviceId = it }
         fileIdEdit.onChange { s.fileId = it }
@@ -250,7 +252,11 @@ class MainActivity : Activity() {
                     saveNumbers(); refreshNumbers()
                 }.setNegativeButton("انصراف", null).show()
         }
+        v<Button>(R.id.btnExport).setOnClickListener { exportContactsCsv() }
+        v<Button>(R.id.btnBackup).setOnClickListener { exportFullBackup() }
+        v<Button>(R.id.btnRestore).setOnClickListener { pickRestoreFile() }
     }
+
 
     private fun addToImported(text: String, source: String) {
         val typed = Phones.parse(numbersEdit.text.toString()).valid
@@ -268,12 +274,28 @@ class MainActivity : Activity() {
     }
 
     @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode != PICK_FILE || resultCode != RESULT_OK || data?.data == null) {
+        override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (resultCode != RESULT_OK || data?.data == null) {
             @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
             return
         }
         val uri = data.data!!
+        if (requestCode == PICK_RESTORE) {
+            Thread {
+                try {
+                    val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                    val body = bytes.toString(Charsets.UTF_8).removePrefix("﻿")
+                    runOnUiThread { applyBackup(body) }
+                } catch (e: Exception) {
+                    runOnUiThread { alert("خواندن پشتیبان ناموفق بود: ${e.message}") }
+                }
+            }.start()
+            return
+        }
+        if (requestCode != PICK_FILE) {
+            @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
         Thread {
             try {
                 val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
@@ -286,7 +308,7 @@ class MainActivity : Activity() {
                     isOldXls -> runOnUiThread { alert("فایل .xls قدیمی پشتیبانی نمی‌شود. آن را در اکسل با «Save As» به .xlsx یا .csv تبدیل کنید.") }
                     else -> {
                         val text = if (isZip) Xlsx.toContactText(ByteArrayInputStream(bytes))
-                                   else bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+                                   else bytes.toString(Charsets.UTF_8).removePrefix("﻿")
                         runOnUiThread { addToImported(text, name) }
                     }
                 }
@@ -423,6 +445,8 @@ class MainActivity : Activity() {
 $mode
 هر پیام حدود ${fa(parts)} صفحه است.$warn")
             .setPositiveButton("ارسال") { _, _ ->
+                if (s.channel == 1) s.rememberAudio(s.audioId)
+                if (s.channel == 2 && s.fileId.isNotBlank()) s.rememberFile(s.fileId)
                 SendState.begin(
                     contacts.map { it.number },
                     contacts.map { it.name },
@@ -541,6 +565,146 @@ $mode
         }
     }
 
+
+    // --- Local backup & media history (phone storage) ---
+
+    private fun exportContactsCsv() {
+        val contacts = allContacts()
+        if (contacts.isEmpty()) { toast("شماره‌ای برای خروجی نیست"); return }
+        val sb = StringBuilder()
+        sb.append("phone,name\n")
+        for (c in contacts) {
+            val name = c.name.replace("\"", "\"\"")
+            sb.append(c.number).append(",").append(if (name.any { it == ',' || it == '"' }) "\"$name\"" else name).append("\n")
+        }
+        val name = "signalads_numbers_${System.currentTimeMillis()}.csv"
+        writeToDownloads(name, "text/csv", sb.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun exportFullBackup() {
+        val contacts = allContacts()
+        val sb = StringBuilder()
+        sb.append("# signalads-sms backup\n")
+        sb.append("message=").append(messageEdit.text.toString().replace("\n", "\\n")).append("\n")
+        sb.append("sender=").append(s.sender).append("\n")
+        sb.append("audioId=").append(s.audioId).append("\n")
+        sb.append("fileId=").append(s.fileId).append("\n")
+        sb.append("gateway=").append(s.gateway).append("\n")
+        sb.append("serviceId=").append(s.serviceId).append("\n")
+        sb.append("channel=").append(s.channel).append("\n")
+        sb.append("# numbers\n")
+        for (c in contacts) {
+            if (c.name.isBlank()) sb.append(c.number).append("\n")
+            else sb.append(c.number).append(",").append(c.name).append("\n")
+        }
+        val name = "signalads_backup_${System.currentTimeMillis()}.txt"
+        writeToDownloads(name, "text/plain", sb.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun writeToDownloads(fileName: String, mime: String, bytes: ByteArray) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/SignalSMS")
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw RuntimeException("cannot create file")
+                contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+                toast("ذخیره شد: Downloads/SignalSMS/$fileName")
+            } else {
+                val f = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir, fileName)
+                f.writeBytes(bytes)
+                toast("ذخیره شد: ${f.absolutePath}")
+            }
+        } catch (e: Exception) {
+            alert("خطا در ذخیره: ${e.message}")
+        }
+    }
+
+
+    private fun pickRestoreFile() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "text/csv", "text/plain"))
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, PICK_RESTORE)
+    }
+
+    private fun applyBackup(raw: String) {
+        var msg: String? = null
+        val numberLines = StringBuilder()
+        for (line in raw.lines()) {
+            when {
+                line.startsWith("message=") -> msg = line.removePrefix("message=").replace("\\n", "\n")
+                line.startsWith("sender=") -> {
+                    s.sender = line.removePrefix("sender=")
+                    senderEdit.setText(s.sender)
+                }
+                line.startsWith("audioId=") -> {
+                    s.audioId = line.removePrefix("audioId=")
+                    audioIdEdit.setText(s.audioId)
+                }
+                line.startsWith("fileId=") -> {
+                    s.fileId = line.removePrefix("fileId=")
+                    fileIdEdit.setText(s.fileId)
+                }
+                line.startsWith("gateway=") -> {
+                    s.gateway = line.removePrefix("gateway=")
+                    gatewayEdit.setText(s.gateway)
+                }
+                line.startsWith("serviceId=") -> {
+                    s.serviceId = line.removePrefix("serviceId=")
+                    serviceIdEdit.setText(s.serviceId)
+                }
+                line.startsWith("channel=") -> {
+                    s.channel = line.removePrefix("channel=").toIntOrNull() ?: 0
+                    channelSpinner.setSelection(s.channel.coerceIn(0, 2))
+                }
+                line.startsWith("#") || line.isBlank() -> {}
+                line.startsWith("phone", ignoreCase = true) -> {}
+                else -> numberLines.appendLine(line)
+            }
+        }
+        if (msg != null) {
+            messageEdit.setText(msg)
+            s.message = msg
+        }
+        if (numberLines.isNotEmpty()) {
+            imported.clear(); importedInvalid = 0; importedDuplicates = 0
+            addToImported(numberLines.toString(), "پشتیبان")
+        }
+        saveNumbers()
+        refreshNumbers()
+        toast("بازیابی انجام شد")
+    }
+
+    private fun pickFromHistory(audio: Boolean) {
+        val items = if (audio) s.audioHistoryList() else s.fileHistoryList()
+        if (items.isEmpty()) {
+            toast(if (audio) "هنوز شناسه صوتی ذخیره نشده" else "هنوز شناسه فایل ذخیره نشده")
+            return
+        }
+        val labels = items.map { (id, label) -> if (label.isBlank()) id else "$label ($id)" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(if (audio) "شناسه صوتی قبلی" else "شناسه فایل قبلی")
+            .setItems(labels) { _, which ->
+                val id = items[which].first
+                if (audio) {
+                    s.audioId = id
+                    audioIdEdit.setText(id)
+                } else {
+                    s.fileId = id
+                    fileIdEdit.setText(id)
+                }
+            }
+            .setNegativeButton("بستن", null)
+            .show()
+    }
+
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 
     private fun alert(t: String) {
@@ -549,5 +713,6 @@ $mode
 
     companion object {
         private const val PICK_FILE = 41
+        private const val PICK_RESTORE = 42
     }
 }
