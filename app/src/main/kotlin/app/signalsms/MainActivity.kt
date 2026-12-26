@@ -41,8 +41,8 @@ class MainActivity : Activity() {
     private val nf = NumberFormat.getIntegerInstance(Locale("fa", "IR"))
     private fun fa(n: Int): String = nf.format(n)
 
-    // numbers that came from files / the clipboard (typed ones live in the text box)
-    private val imported = ArrayList<String>()
+    // numbers (+ optional names) from files / clipboard; typed ones live in the text box
+    private val imported = LinkedHashMap<String, String>() // number -> name
     private var importedInvalid = 0
     private var importedDuplicates = 0
 
@@ -206,13 +206,17 @@ class MainActivity : Activity() {
     private fun loadNumbers() {
         numbersEdit.setText(s.typedNumbers)
         if (numbersFile.exists()) {
-            numbersFile.readLines().filter { it.isNotBlank() }.let { imported.addAll(it) }
+            for (line in numbersFile.readLines()) {
+                val p = line.split(',', limit = 2)
+                val n = p[0].trim()
+                if (n.isNotEmpty()) imported[n] = p.getOrNull(1)?.trim().orEmpty()
+            }
         }
     }
 
     private fun saveNumbers() {
         s.typedNumbers = numbersEdit.text.toString()
-        numbersFile.writeText(imported.joinToString("\n"))
+        numbersFile.writeText(imported.entries.joinToString("\n") { (n, name) -> if (name.isBlank()) n else "$n,$name" })
     }
 
     override fun onStop() {
@@ -249,12 +253,18 @@ class MainActivity : Activity() {
     }
 
     private fun addToImported(text: String, source: String) {
-        val p = Phones.parse(text, imported + Phones.parse(numbersEdit.text.toString()).valid)
-        imported.addAll(p.valid)
-        importedInvalid += p.invalid.size
-        importedDuplicates += p.duplicates
+        val typed = Phones.parse(numbersEdit.text.toString()).valid
+        val already = LinkedHashMap(imported)
+        for (t in typed) if (t !in already) already[t] = ""
+        val (valid, invalid, dups) = Contacts.parseLines(text, already)
+        val added = Contacts.merge(imported, valid)
+        importedInvalid += invalid.size
+        importedDuplicates += dups
         refreshNumbers()
-        toast("${fa(p.valid.size)} شماره از $source اضافه شد")
+        val named = valid.count { it.name.isNotBlank() }
+        val msg = "${fa(valid.size)} شماره از $source اضافه شد" +
+            (if (named > 0) " (${fa(named)} با نام)" else "")
+        toast(msg)
     }
 
     @Deprecated("Deprecated in Java")
@@ -275,7 +285,7 @@ class MainActivity : Activity() {
                 when {
                     isOldXls -> runOnUiThread { alert("فایل .xls قدیمی پشتیبانی نمی‌شود. آن را در اکسل با «Save As» به .xlsx یا .csv تبدیل کنید.") }
                     else -> {
-                        val text = if (isZip) Xlsx.cells(ByteArrayInputStream(bytes)).joinToString("\n")
+                        val text = if (isZip) Xlsx.toContactText(ByteArrayInputStream(bytes))
                                    else bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
                         runOnUiThread { addToImported(text, name) }
                     }
@@ -287,18 +297,32 @@ class MainActivity : Activity() {
     }
 
     /** Every valid number: imported ones first, then the typed ones, without repeats. */
-    private fun allNumbers(): List<String> = LinkedHashSet<String>(imported).apply {
-        addAll(Phones.parse(numbersEdit.text.toString(), imported).valid)
-    }.toList()
+    private fun allNumbers(): List<String> = allContacts().map { it.number }
+
+    /** Contacts with names from import + typed numbers (empty name). */
+    private fun allContacts(): List<Contact> {
+        val map = LinkedHashMap(imported)
+        for (n in Phones.parse(numbersEdit.text.toString(), map.keys).valid) {
+            if (n !in map) map[n] = ""
+        }
+        return map.entries.map { Contact(it.key, it.value) }
+    }
 
     private fun refreshNumbers() {
-        val typed = Phones.parse(numbersEdit.text.toString(), imported)
-        val total = imported.size + typed.valid.size
+        val contacts = allContacts()
+        val typed = Phones.parse(numbersEdit.text.toString(), imported.keys)
+        val total = contacts.size
         val invalid = importedInvalid + typed.invalid.size
         val dups = importedDuplicates + typed.duplicates
+        val named = contacts.count { it.name.isNotBlank() }
         numbersSummary.text = "${fa(total)} شماره‌ی معتبر" +
-            (if (invalid > 0) " — ${fa(invalid)} نامعتبر" else "") + (if (dups > 0) " — ${fa(dups)} تکراری حذف شد" else "")
-        numbersHint.text = if (imported.isNotEmpty()) "${fa(imported.size)} شماره از فایل یا کلیپ‌بورد، ${fa(typed.valid.size)} شماره تایپ‌شده" else ""
+            (if (named > 0) " — ${fa(named)} با نام" else "") +
+            (if (invalid > 0) " — ${fa(invalid)} نامعتبر" else "") +
+            (if (dups > 0) " — ${fa(dups)} تکراری حذف شد" else "")
+        numbersHint.text = if (imported.isNotEmpty())
+            "${fa(imported.size)} از فایل/کلیپ‌بورد، ${fa(typed.valid.size)} تایپ‌شده — در متن پیام بنویسید NAM تا با نام جایگزین شود"
+        else if (named > 0) "در متن پیام بنویسید NAM تا با نام هر نفر جایگزین شود"
+        else ""
     }
 
     // ------------------------------------------------------------------ message
@@ -307,16 +331,27 @@ class MainActivity : Activity() {
         messageEdit.onChange { refreshMessageInfo() }
     }
 
-    private fun refreshMessageInfo() {
+        private fun refreshMessageInfo() {
         val text = messageEdit.text.toString()
         val info = Sms.info(text)
         val base = if (info.chars == 0) "" else
             "${fa(info.chars)} کاراکتر — ${fa(info.parts)} پیامک" + (if (info.unicode) " (متن فارسی: هر پیامک ۷۰ کاراکتر)" else "")
-        val suffixWarn = if (text.isNotBlank() && !hasUnsubscribeSuffix(text))
-            (if (base.isEmpty()) "" else "\n") + "⚠ پیام باید با «لغو 11» تمام شود"
+        val namTip = if (MessagePersonalize.needsPersonalization(text))
+            (if (base.isEmpty()) "" else "
+") + "NAM با نام هر گیرنده جایگزین می‌شود (ارسال تکی)"
         else ""
-        messageInfo.text = base + suffixWarn
-        messageInfo.setTextColor(if (suffixWarn.isNotEmpty()) Color.parseColor("#B3261E") else Color.parseColor("#5C5C5C"))
+        val suffixWarn = if (text.isNotBlank() && !hasUnsubscribeSuffix(text) && s.channel == 0)
+            (if (base.isEmpty() && namTip.isEmpty()) "" else "
+") + "⚠ پیام باید با «لغو 11» تمام شود"
+        else ""
+        messageInfo.text = base + namTip + suffixWarn
+        messageInfo.setTextColor(
+            when {
+                suffixWarn.isNotEmpty() -> Color.parseColor("#B3261E")
+                namTip.isNotEmpty() -> Color.parseColor("#0F6B63")
+                else -> Color.parseColor("#5C5C5C")
+            }
+        )
     }
 
     // ------------------------------------------------------------------ sending
@@ -368,18 +403,33 @@ class MainActivity : Activity() {
         return null
     }
 
-    private fun confirmAndSend() {
+        private fun confirmAndSend() {
         problem()?.let { alert(it); return }
-        val nums = allNumbers()
-        if (nums.isEmpty()) { alert("هیچ شماره‌ی معتبری وارد نشده است."); return }
+        val contacts = allContacts()
+        if (contacts.isEmpty()) { alert("هیچ شماره‌ی معتبری وارد نشده است."); return }
         val msg = messageEdit.text.toString().trim()
+        val personalize = s.channel == 0 && MessagePersonalize.needsPersonalization(msg)
         val parts = Sms.info(msg).parts
-        val warn = if (s.sender.isBlank()) "\n\nتوجه: شماره‌ی فرستنده خالی است." else ""
+        val warn = if (s.sender.isBlank()) "
+
+توجه: شماره‌ی فرستنده خالی است." else ""
+        val mode = if (personalize)
+            "هر پیام با نام شخصی‌سازی می‌شود (NAM) و جداگانه ارسال می‌گردد."
+        else
+            "همه شماره‌ها در یک درخواست ارسال می‌شوند."
         AlertDialog.Builder(this)
-            .setTitle("ارسال پیامک")
-            .setMessage("پیام برای ${fa(nums.size)} شماره ارسال شود؟\nهر پیام ${fa(parts)} پیامک حساب می‌شود، یعنی حدود ${fa(nums.size * parts)} پیامک از اعتبار شما کم می‌شود.$warn")
+            .setTitle("ارسال")
+            .setMessage("پیام برای ${fa(contacts.size)} شماره ارسال شود؟
+$mode
+هر پیام حدود ${fa(parts)} صفحه است.$warn")
             .setPositiveButton("ارسال") { _, _ ->
-                SendState.begin(nums, msg, s.channel)
+                SendState.begin(
+                    contacts.map { it.number },
+                    contacts.map { it.name },
+                    msg,
+                    s.channel,
+                    personalize
+                )
                 val i = Intent(this, SendService::class.java)
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
                 render()

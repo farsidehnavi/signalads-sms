@@ -20,6 +20,9 @@ object Digits {
 
 data class Parsed(val valid: List<String>, val invalid: List<String>, val duplicates: Int)
 
+/** One recipient with optional display name from Excel/CSV. */
+data class Contact(val number: String, val name: String = "")
+
 object Phones {
     private val FIELD = Regex("[\\r\\n,;|\\t\u060C\u061B]+")
     private val SPACE = Regex("\\s+")
@@ -67,6 +70,66 @@ object Phones {
         2 -> "+98" + n09.substring(1)
         3 -> n09.substring(1)
         else -> n09
+    }
+}
+
+object MessagePersonalize {
+    /** Placeholder the user types in the message body. */
+    const val TOKEN = "NAM"
+
+    fun needsPersonalization(message: String): Boolean = message.contains(TOKEN)
+
+    /** Replace every NAM with the contact name (empty if unknown). */
+    fun apply(template: String, name: String): String = template.replace(TOKEN, name)
+}
+
+object Contacts {
+    /**
+     * Parse text rows: each non-empty line is "phone" or "phone,name" / "phone\tname" / "phone;name".
+     * Returns unique contacts by normalized phone (first name wins).
+     */
+    fun parseLines(text: String, already: Map<String, String> = emptyMap()): Triple<List<Contact>, List<String>, Int> {
+        val map = LinkedHashMap<String, String>(already)
+        val before = map.size
+        val invalid = ArrayList<String>()
+        var dups = 0
+        for (raw in text.split(Regex("[\r\n]+"))) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            // skip header-ish rows
+            val lower = line.lowercase()
+            if (lower.startsWith("phone") || lower.startsWith("mobile") || lower.startsWith("number")
+                || lower.startsWith("شماره") || lower.startsWith("موبایل")) continue
+            val parts = line.split(Regex("[,;\t|]"), limit = 2).map { it.trim() }
+            val phonePart = parts.getOrNull(0).orEmpty()
+            val namePart = parts.getOrNull(1).orEmpty()
+            val n = Phones.normalize(phonePart)
+            if (n == null) {
+                // maybe whole line is only a phone with spaces
+                val only = Phones.normalize(line)
+                if (only != null) {
+                    if (map.containsKey(only)) dups++ else map[only] = ""
+                } else if (phonePart.isNotEmpty()) invalid.add(phonePart)
+            } else {
+                if (map.containsKey(n)) dups++ else map[n] = namePart
+            }
+        }
+        val added = map.entries.drop(before).map { Contact(it.key, it.value) }
+        // also include if already was empty and we rebuild - return full list of new unique from this parse relative to already
+        val valid = ArrayList<Contact>()
+        for ((k, v) in map) {
+            if (k !in already) valid.add(Contact(k, v))
+        }
+        return Triple(valid, invalid, dups)
+    }
+
+    /** Merge contacts into a map (number -> name), first name wins. */
+    fun merge(into: LinkedHashMap<String, String>, contacts: List<Contact>): Int {
+        var dups = 0
+        for (c in contacts) {
+            if (into.containsKey(c.number)) dups++ else into[c.number] = c.name
+        }
+        return dups
     }
 }
 
@@ -161,15 +224,33 @@ object Sms {
 }
 
 /** Phone numbers from an .xlsx file (no library: an xlsx is a zip of small XML files). */
+/** Phone numbers (and optional names) from an .xlsx file (no library: an xlsx is a zip of small XML files). */
 object Xlsx {
     private fun unescape(s: String): String = s
         .replace(Regex("&#x([0-9a-fA-F]+);")) { String(Character.toChars(it.groupValues[1].toInt(16))) }
         .replace(Regex("&#(\\d+);")) { String(Character.toChars(it.groupValues[1].toInt())) }
         .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 
-    fun cells(input: InputStream): List<String> {
+    private fun colIndex(ref: String): Int {
+        var n = 0
+        for (c in ref) {
+            if (c in 'A'..'Z') n = n * 26 + (c - 'A' + 1)
+            else if (c in 'a'..'z') n = n * 26 + (c - 'a' + 1)
+            else break
+        }
+        return (n - 1).coerceAtLeast(0)
+    }
+
+    /** Flat list of all cell values (legacy). */
+    fun cells(input: InputStream): List<String> = rows(input).flatten().filter { it.isNotBlank() }
+
+    /**
+     * Rows of cell values. Column A = phone, column B = name when present.
+     * Shared strings and inline strings supported.
+     */
+    fun rows(input: InputStream): List<List<String>> {
         val shared = ArrayList<String>()
-        val sheets = ArrayList<String>()
+        val sheetXml = ArrayList<String>()
         ZipInputStream(input).use { zip ->
             while (true) {
                 val e = zip.nextEntry ?: break
@@ -181,26 +262,52 @@ object Xlsx {
                             shared.add(unescape(Regex("<t\\b[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
                                 .findAll(si.groupValues[1]).joinToString("") { it.groupValues[1] }))
                         }
-                    } else sheets.add(text)
+                    } else sheetXml.add(text)
                 }
             }
         }
-        val out = ArrayList<String>()
-        for (sheet in sheets) {
-            for (c in Regex("<c\\b([^>]*?)(?:/>|>(.*?)</c>)", RegexOption.DOT_MATCHES_ALL).findAll(sheet)) {
-                val attrs = c.groupValues[1]
-                val inner = c.groupValues[2]
-                if (inner.isEmpty()) continue
-                val type = Regex("\\bt=\"([^\"]*)\"").find(attrs)?.groupValues?.get(1)
-                val v = Regex("<v>(.*?)</v>", RegexOption.DOT_MATCHES_ALL).find(inner)?.groupValues?.get(1)
-                when (type) {
-                    "s" -> v?.trim()?.toIntOrNull()?.let { shared.getOrNull(it) }?.let(out::add)
-                    "inlineStr" -> out.add(unescape(Regex("<t\\b[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
-                        .findAll(inner).joinToString("") { it.groupValues[1] }))
-                    else -> if (v != null) out.add(unescape(v.trim()))
+        val out = ArrayList<List<String>>()
+        for (sheet in sheetXml) {
+            for (row in Regex("<row\\b[^>]*>(.*?)</row>", RegexOption.DOT_MATCHES_ALL).findAll(sheet)) {
+                val cells = sortedMapOf<Int, String>()
+                for (c in Regex("<c\\b([^>]*?)(?:/>|>(.*?)</c>)", RegexOption.DOT_MATCHES_ALL).findAll(row.groupValues[1])) {
+                    val attrs = c.groupValues[1]
+                    val inner = c.groupValues[2]
+                    val ref = Regex("\\br=\"([A-Za-z]+)(\\d+)\"").find(attrs)
+                    val col = if (ref != null) colIndex(ref.groupValues[1]) else cells.size
+                    if (inner.isEmpty()) {
+                        cells[col] = ""
+                        continue
+                    }
+                    val type = Regex("\\bt=\"([^\"]*)\"").find(attrs)?.groupValues?.get(1)
+                    val v = Regex("<v>(.*?)</v>", RegexOption.DOT_MATCHES_ALL).find(inner)?.groupValues?.get(1)
+                    val value = when (type) {
+                        "s" -> v?.trim()?.toIntOrNull()?.let { shared.getOrNull(it) } ?: ""
+                        "inlineStr" -> unescape(Regex("<t\\b[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
+                            .findAll(inner).joinToString("") { it.groupValues[1] })
+                        else -> if (v != null) unescape(v.trim()) else ""
+                    }
+                    cells[col] = value
+                }
+                if (cells.isNotEmpty()) {
+                    val max = cells.keys.maxOrNull() ?: 0
+                    out.add((0..max).map { cells[it] ?: "" })
                 }
             }
         }
         return out
+    }
+
+    /** Convert rows to "phone,name" lines for Contacts.parseLines. */
+    fun toContactText(input: InputStream): String {
+        val lines = ArrayList<String>()
+        for (row in rows(input)) {
+            if (row.isEmpty()) continue
+            val phone = row.getOrNull(0)?.trim().orEmpty()
+            val name = row.getOrNull(1)?.trim().orEmpty()
+            if (phone.isEmpty()) continue
+            if (name.isEmpty()) lines.add(phone) else lines.add("$phone,$name")
+        }
+        return lines.joinToString("\n")
     }
 }

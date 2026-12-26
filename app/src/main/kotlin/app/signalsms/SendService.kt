@@ -60,67 +60,103 @@ class SendService : Service() {
         return b.build()
     }
 
+    private fun postOnce(s: Settings, url: String, header: String, json: String): Pair<Net.Result, Kind> {
+        var res = Net.post(url, s.headerName, header, json)
+        var kind = Reply.classify(res.code, res.body)
+        var tries = 0
+        val st = SendState
+        while (!st.stopRequested && ((res.code == 0 && tries < 3) || (kind == Kind.RATE && tries < 6))) {
+            tries++
+            st.note = if (res.code == 0) "خطای شبکه، تلاش دوباره (${fa(tries)})..."
+                      else "پنل می‌گوید کمی صبر کنید..."
+            val wait = if (res.code == 0) 2000L * tries else maxOf(res.retryAfter, 5) * 1000L
+            try { Thread.sleep(wait) } catch (_: InterruptedException) {}
+            res = Net.post(url, s.headerName, header, json)
+            kind = Reply.classify(res.code, res.body)
+        }
+        return res to kind
+    }
+
     private fun run() {
         val s = Settings(this)
         val st = SendState
         val nm = getSystemService(NotificationManager::class.java)
+        val header = s.headerPrefix + s.token
         try {
-            val batch = st.numbers
-            st.note = "در حال ارسال همه شماره‌ها در یک درخواست..."
-            nm.notify(1, notification("${fa(0)} از ${fa(st.total)}", 0, st.total, true))
+            if (st.channel == 0 && st.personalize) {
+                // Personalized SMS: one API call per recipient (NAM replaced)
+                var consecutive = 0
+                var i = 0
+                while (i < st.numbers.size && !st.stopRequested && st.fatal.isEmpty()) {
+                    val num = st.numbers[i]
+                    val name = st.names.getOrNull(i).orEmpty()
+                    val msg = MessagePersonalize.apply(st.message, name)
+                    val formatted = listOf(Phones.format(num, s.numberStyle))
+                    val json = Body.build(s.template, s.sender, formatted, msg)
+                    st.note = "ارسال شخصی‌سازی‌شده ${fa(i + 1)} از ${fa(st.total)}..."
+                    nm.notify(1, notification("${fa(st.done)} از ${fa(st.total)}", st.done, st.total, true))
 
-            val formatted = batch.map { Phones.format(it, s.numberStyle) }
-            val (url, json) = when (st.channel) {
-                1 -> { // Voice
-                    s.voiceUrl() to Body.buildVoice(formatted)
+                    val (res, kind) = postOnce(s, s.smsUrl(), header, json)
+                    if (st.stopRequested) break
+                    val detail = if (res.code == 0) "خطای شبکه: ${res.error}" else "کد ${res.code}: ${res.body.replace('\n', ' ').take(120)}"
+                    when {
+                        res.code != 0 && kind == Kind.OK -> {
+                            st.ok++; st.okSet.add(num); consecutive = 0; st.note = ""
+                        }
+                        kind == Kind.AUTH -> {
+                            st.fatal = "توکن نامعتبر است یا دسترسی ندارید. ($detail)"
+                        }
+                        kind == Kind.CREDIT -> {
+                            st.fatal = "اعتبار پنل کافی نیست. ($detail)"
+                        }
+                        else -> {
+                            st.failed++
+                            if (st.failures.size < 20000) st.failures[num] = detail
+                            st.note = detail
+                            consecutive++
+                            if (consecutive >= 10) st.fatal = "۱۰ خطای پشت‌سرهم؛ ارسال متوقف شد. $detail"
+                        }
+                    }
+                    if (st.fatal.isEmpty()) {
+                        st.done++
+                        i++
+                    }
+                    if (s.delayMs > 0 && i < st.numbers.size) try { Thread.sleep(s.delayMs.toLong()) } catch (_: InterruptedException) {}
                 }
-                2 -> { // Social
-                    val sid = s.serviceId.toIntOrNull() ?: 0
-                    val fid = s.fileId.trim().toIntOrNull()
-                    val msg = st.message.ifBlank { null }
-                    s.socialUrl() to Body.buildSocial(s.gateway, sid, formatted, msg, fid)
-                }
-                else -> { // SMS
-                    s.smsUrl() to Body.build(s.template, s.sender, formatted, st.message)
-                }
-            }
-            val header = s.headerPrefix + s.token
-
-            var res = Net.post(url, s.headerName, header, json)
-            var kind = Reply.classify(res.code, res.body)
-            var tries = 0
-            while (!st.stopRequested && ((res.code == 0 && tries < 3) || (kind == Kind.RATE && tries < 6))) {
-                tries++
-                st.note = if (res.code == 0) "خطای شبکه، تلاش دوباره (${fa(tries)})..."
-                          else "پنل می‌گوید کمی صبر کنید..."
-                nm.notify(1, notification(st.note, 0, st.total, true))
-                val wait = if (res.code == 0) 2000L * tries else maxOf(res.retryAfter, 5) * 1000L
-                try { Thread.sleep(wait) } catch (_: InterruptedException) {}
-                res = Net.post(url, s.headerName, header, json)
-                kind = Reply.classify(res.code, res.body)
-            }
-
-            if (st.stopRequested) {
-                st.note = "ارسال لغو شد."
             } else {
-                val detail = if (res.code == 0) "خطای شبکه: ${res.error}" else "کد ${res.code}: ${res.body.replace('\n', ' ').take(160)}"
-                when {
-                    res.code != 0 && kind == Kind.OK -> {
-                        st.ok = batch.size
-                        st.okSet.addAll(batch)
-                        st.done = batch.size
-                        st.note = ""
+                // Bulk: all numbers in one request (no per-name text)
+                val batch = st.numbers
+                st.note = "در حال ارسال همه شماره‌ها در یک درخواست..."
+                nm.notify(1, notification("${fa(0)} از ${fa(st.total)}", 0, st.total, true))
+                val formatted = batch.map { Phones.format(it, s.numberStyle) }
+                val (url, json) = when (st.channel) {
+                    1 -> s.voiceUrl() to Body.buildVoice(formatted)
+                    2 -> {
+                        val sid = s.serviceId.toIntOrNull() ?: 0
+                        val fid = s.fileId.trim().toIntOrNull()
+                        val msg = st.message.ifBlank { null }
+                        s.socialUrl() to Body.buildSocial(s.gateway, sid, formatted, msg, fid)
                     }
-                    kind == Kind.AUTH -> st.fatal = "توکن نامعتبر است یا دسترسی ندارید. توکن را در تنظیمات بررسی کنید. ($detail)"
-                    kind == Kind.CREDIT -> st.fatal = "اعتبار پنل کافی نیست. ($detail)"
-                    else -> {
-                        st.failed = batch.size
-                        for (n in batch) if (st.failures.size < 20000) st.failures[n] = detail
-                        st.done = batch.size
-                        st.note = detail
-                        st.fatal = "ارسال ناموفق بود. $detail"
-                    }
+                    else -> s.smsUrl() to Body.build(s.template, s.sender, formatted, st.message)
                 }
+                val (res, kind) = postOnce(s, url, header, json)
+                if (!st.stopRequested) {
+                    val detail = if (res.code == 0) "خطای شبکه: ${res.error}" else "کد ${res.code}: ${res.body.replace('\n', ' ').take(160)}"
+                    when {
+                        res.code != 0 && kind == Kind.OK -> {
+                            st.ok = batch.size; st.okSet.addAll(batch); st.done = batch.size; st.note = ""
+                        }
+                        kind == Kind.AUTH -> st.fatal = "توکن نامعتبر است یا دسترسی ندارید. ($detail)"
+                        kind == Kind.CREDIT -> st.fatal = "اعتبار پنل کافی نیست. ($detail)"
+                        else -> {
+                            st.failed = batch.size
+                            for (n in batch) if (st.failures.size < 20000) st.failures[n] = detail
+                            st.done = batch.size
+                            st.note = detail
+                            st.fatal = "ارسال ناموفق بود. $detail"
+                        }
+                    }
+                } else st.note = "ارسال لغو شد."
             }
             nm.notify(1, notification("${fa(st.done)} از ${fa(st.total)}", st.done, st.total, true))
         } catch (e: Exception) {

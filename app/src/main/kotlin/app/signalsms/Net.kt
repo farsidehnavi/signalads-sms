@@ -28,7 +28,7 @@ object Net {
         } catch (e: IOException) {
             return Result(0, "", e.message ?: e.javaClass.simpleName, 0)
         } catch (e: IllegalArgumentException) {
-            return Result(0, "", "\u0622\u062F\u0631\u0633 \u0633\u0631\u0648\u06CC\u0633 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A", 0)
+            return Result(0, "", "آدرس سرویس نامعتبر است", 0)
         } finally {
             conn?.disconnect()
         }
@@ -47,13 +47,21 @@ object SendState {
     @Volatile var note = ""
     @Volatile var fatal = ""
     @Volatile var numbers: List<String> = emptyList()
+    /** Parallel to numbers: display names (may be empty). */
+    @Volatile var names: List<String> = emptyList()
     @Volatile var message = ""
     @Volatile var channel = 0  // 0=SMS 1=Voice 2=Social
+    /** When true, each recipient gets their own request with NAM replaced. */
+    @Volatile var personalize = false
     val okSet: MutableSet<String> = Collections.synchronizedSet(HashSet())
     val failures: MutableMap<String, String> = Collections.synchronizedMap(LinkedHashMap())
 
-    fun begin(nums: List<String>, text: String, ch: Int = 0) {
-        numbers = nums; message = text; channel = ch
+    fun begin(nums: List<String>, nameList: List<String>, text: String, ch: Int = 0, personalizeMsg: Boolean = false) {
+        numbers = nums
+        names = nameList
+        message = text
+        channel = ch
+        personalize = personalizeMsg
         total = nums.size; done = 0; ok = 0; failed = 0
         note = ""; fatal = ""; finished = false; stopRequested = false; running = true
         okSet.clear(); failures.clear()
