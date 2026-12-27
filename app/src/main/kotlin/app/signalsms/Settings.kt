@@ -40,14 +40,12 @@ class Settings(ctx: Context) {
     fun rememberAudio(id: String, label: String = "") {
         val clean = id.trim(); if (clean.isEmpty()) return
         val lines = audioHistory.lines().filter { it.isNotBlank() && !it.startsWith("$clean|") && it != clean }
-        audioHistory = (listOf(if (label.isBlank()) clean else "$clean|$label") + lines).take(20).joinToString("
-")
+        audioHistory = (listOf(if (label.isBlank()) clean else "$clean|$label") + lines).take(20).joinToString("\n")
     }
     fun rememberFile(id: String, label: String = "") {
         val clean = id.trim(); if (clean.isEmpty()) return
         val lines = fileHistory.lines().filter { it.isNotBlank() && !it.startsWith("$clean|") && it != clean }
-        fileHistory = (listOf(if (label.isBlank()) clean else "$clean|$label") + lines).take(20).joinToString("
-")
+        fileHistory = (listOf(if (label.isBlank()) clean else "$clean|$label") + lines).take(20).joinToString("\n")
     }
     fun audioHistoryList(): List<Pair<String, String>> =
         audioHistory.lines().filter { it.isNotBlank() }.map {
