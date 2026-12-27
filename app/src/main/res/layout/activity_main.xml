@@ -115,11 +115,25 @@
                 android:orientation="vertical"
                 android:visibility="gone">
 
-                <TextView
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="شناسه فایل صوتی (audio_id) — از قبل آپلود و تأیید شده"
-                    android:textColor="#5D6B79" />
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="شناسه فایل صوتی (audio_id)"
+                        android:textColor="#5D6B79" />
+                    <Button
+                        android:id="@+id/btnHelpVoice"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minHeight="36dp"
+                        android:text="راهنمایی"
+                        android:textSize="11sp" />
+                </LinearLayout>
 
                 <EditText
                     android:id="@+id/audioIdEdit"
@@ -185,12 +199,26 @@
                     android:padding="12dp"
                     android:textDirection="ltr" />
 
-                <TextView
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="File ID تصویر/ویدیو (اختیاری اگر فقط متن می‌فرستید)"
-                    android:textColor="#5D6B79" />
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="File ID تصویر/ویدیو"
+                        android:textColor="#5D6B79" />
+                    <Button
+                        android:id="@+id/btnHelpSocial"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minHeight="36dp"
+                        android:text="راهنمایی"
+                        android:textSize="11sp" />
+                </LinearLayout>
 
                 <EditText
                     android:id="@+id/fileIdEdit"
@@ -406,13 +434,34 @@
             android:orientation="vertical"
             android:padding="14dp">
 
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="۲. لیست مخاطبین (اکسل)"
+                    android:textColor="#17212B"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+                <Button
+                    android:id="@+id/btnHelpNumbers"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="40dp"
+                    android:text="راهنمایی"
+                    android:textSize="12sp" />
+            </LinearLayout>
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="۲. شماره‌ها"
-                android:textColor="#17212B"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:layout_marginTop="4dp"
+                android:text="فقط از فایل اکسل/CSV با ستون شماره و نام. تایپ دستی حذف شده است."
+                android:textColor="#5D6B79"
+                android:textSize="12sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -441,20 +490,6 @@
                     android:text="چسباندن از کلیپ‌بورد"
                     android:textColor="#0F6B63" />
             </LinearLayout>
-
-            <EditText
-                android:id="@+id/numbersEdit"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/edit_bg"
-                android:gravity="top"
-                android:hint="یا شماره‌ها را اینجا تایپ کنید؛ هر شماره در یک خط یا جداشده با ویرگول"
-                android:importantForAutofill="no"
-                android:inputType="textMultiLine|textNoSuggestions"
-                android:minLines="4"
-                android:padding="12dp"
-                android:textDirection="ltr" />
 
             <TextView
                 android:id="@+id/numbersSummary"
@@ -515,13 +550,34 @@
             android:orientation="vertical"
             android:padding="14dp">
 
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="۳. متن پیام (برای پیامک و شبکه اجتماعی)"
+                    android:textColor="#17212B"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+                <Button
+                    android:id="@+id/btnHelpMessage"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="40dp"
+                    android:text="راهنمایی"
+                    android:textSize="12sp" />
+            </LinearLayout>
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="۳. متن پیام (برای پیامک و شبکه اجتماعی)"
-                android:textColor="#17212B"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:layout_marginTop="4dp"
+                android:text="برای نام هر نفر در متن بنویسید NAM — راهنمایی را ببینید."
+                android:textColor="#5D6B79"
+                android:textSize="12sp" />
 
             <EditText
                 android:id="@+id/messageEdit"

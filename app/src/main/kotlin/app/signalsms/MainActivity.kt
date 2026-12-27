@@ -60,7 +60,6 @@ class MainActivity : Activity() {
     private lateinit var presetSpinner: Spinner
     private lateinit var templateEdit: EditText
     private lateinit var styleSpinner: Spinner
-    private lateinit var numbersEdit: EditText
     private lateinit var numbersSummary: TextView
     private lateinit var numbersHint: TextView
     private lateinit var messageEdit: EditText
@@ -94,7 +93,7 @@ class MainActivity : Activity() {
         gatewayEdit = v(R.id.gatewayEdit); serviceIdEdit = v(R.id.serviceIdEdit); fileIdEdit = v(R.id.fileIdEdit)
         advBox = v(R.id.advBox); advToggle = v(R.id.advToggle)
         presetSpinner = v(R.id.presetSpinner); templateEdit = v(R.id.templateEdit); styleSpinner = v(R.id.styleSpinner)
-        numbersEdit = v(R.id.numbersEdit); numbersSummary = v(R.id.numbersSummary); numbersHint = v(R.id.numbersHint)
+numbersSummary = v(R.id.numbersSummary); numbersHint = v(R.id.numbersHint)
         messageEdit = v(R.id.messageEdit); messageInfo = v(R.id.messageInfo)
         btnSend = v(R.id.btnSend); btnStop = v(R.id.btnStop)
         progressBox = v(R.id.progressBox); progressBar = v(R.id.progressBar)
@@ -206,7 +205,6 @@ class MainActivity : Activity() {
     private val numbersFile get() = File(filesDir, "numbers.txt")
 
     private fun loadNumbers() {
-        numbersEdit.setText(s.typedNumbers)
         if (numbersFile.exists()) {
             for (line in numbersFile.readLines()) {
                 val p = line.split(',', limit = 2)
@@ -217,7 +215,6 @@ class MainActivity : Activity() {
     }
 
     private fun saveNumbers() {
-        s.typedNumbers = numbersEdit.text.toString()
         numbersFile.writeText(imported.entries.joinToString("\n") { (n, name) -> if (name.isBlank()) n else "$n,$name" })
     }
 
@@ -228,7 +225,6 @@ class MainActivity : Activity() {
     }
 
     private fun setupNumbers() {
-        numbersEdit.onChange { refreshNumbers() }
         v<Button>(R.id.btnFile).setOnClickListener {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -248,22 +244,23 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this).setMessage("همه‌ی شماره‌ها پاک شوند؟")
                 .setPositiveButton("پاک کن") { _, _ ->
                     imported.clear(); importedInvalid = 0; importedDuplicates = 0
-                    numbersEdit.setText("")
                     saveNumbers(); refreshNumbers()
                 }.setNegativeButton("انصراف", null).show()
         }
         v<Button>(R.id.btnExport).setOnClickListener { exportContactsCsv() }
         v<Button>(R.id.btnBackup).setOnClickListener { exportFullBackup() }
         v<Button>(R.id.btnRestore).setOnClickListener { pickRestoreFile() }
+        v<Button>(R.id.btnHelpNumbers).setOnClickListener { showHelp(HELP_NUMBERS) }
+        v<Button>(R.id.btnHelpMessage).setOnClickListener { showHelp(HELP_NAM) }
+        v<Button>(R.id.btnHelpVoice).setOnClickListener { showHelp(HELP_VOICE) }
+        v<Button>(R.id.btnHelpSocial).setOnClickListener { showHelp(HELP_SOCIAL) }
     }
 
 
     private fun addToImported(text: String, source: String) {
-        val typed = Phones.parse(numbersEdit.text.toString()).valid
         val already = LinkedHashMap(imported)
-        for (t in typed) if (t !in already) already[t] = ""
         val (valid, invalid, dups) = Contacts.parseLines(text, already)
-        val added = Contacts.merge(imported, valid)
+        Contacts.merge(imported, valid)
         importedInvalid += invalid.size
         importedDuplicates += dups
         refreshNumbers()
@@ -322,29 +319,22 @@ class MainActivity : Activity() {
     private fun allNumbers(): List<String> = allContacts().map { it.number }
 
     /** Contacts with names from import + typed numbers (empty name). */
-    private fun allContacts(): List<Contact> {
-        val map = LinkedHashMap(imported)
-        for (n in Phones.parse(numbersEdit.text.toString(), map.keys).valid) {
-            if (n !in map) map[n] = ""
-        }
-        return map.entries.map { Contact(it.key, it.value) }
-    }
+    private fun allContacts(): List<Contact> =
+        imported.entries.map { Contact(it.key, it.value) }
 
     private fun refreshNumbers() {
         val contacts = allContacts()
-        val typed = Phones.parse(numbersEdit.text.toString(), imported.keys)
         val total = contacts.size
-        val invalid = importedInvalid + typed.invalid.size
-        val dups = importedDuplicates + typed.duplicates
         val named = contacts.count { it.name.isNotBlank() }
-        numbersSummary.text = "${fa(total)} شماره‌ی معتبر" +
+        numbersSummary.text = "${fa(total)} مخاطب" +
             (if (named > 0) " — ${fa(named)} با نام" else "") +
-            (if (invalid > 0) " — ${fa(invalid)} نامعتبر" else "") +
-            (if (dups > 0) " — ${fa(dups)} تکراری حذف شد" else "")
-        numbersHint.text = if (imported.isNotEmpty())
-            "${fa(imported.size)} از فایل/کلیپ‌بورد، ${fa(typed.valid.size)} تایپ‌شده — در متن پیام بنویسید NAM تا با نام جایگزین شود"
-        else if (named > 0) "در متن پیام بنویسید NAM تا با نام هر نفر جایگزین شود"
-        else ""
+            (if (importedInvalid > 0) " — ${fa(importedInvalid)} نامعتبر" else "") +
+            (if (importedDuplicates > 0) " — ${fa(importedDuplicates)} تکراری حذف شد" else "")
+        numbersHint.text = when {
+            total == 0 -> "فایل اکسل با ستون شماره و نام را وارد کنید"
+            named > 0 -> "در متن پیام بنویسید NAM تا با نام هر نفر جایگزین شود"
+            else -> "می‌توانید در اکسل ستون نام هم بگذارید و از NAM در متن استفاده کنید"
+        }
     }
 
     // ------------------------------------------------------------------ message
@@ -705,6 +695,76 @@ $mode
             .show()
     }
 
+
+    private fun showHelp(kind: Int) {
+        val (title, body) = when (kind) {
+            HELP_NUMBERS -> "راهنمای لیست مخاطبین" to """
+فقط از فایل اکسل یا CSV استفاده کنید (تایپ دستی شماره حذف شده).
+
+فرمت فایل:
+• ستون اول: شماره موبایل (مثلاً 09121234567)
+• ستون دوم: نام (اختیاری)
+
+مثال:
+phone,name
+09121234567,علی
+09129876543,مریم
+
+دکمه «وارد کردن از فایل» را بزنید و فایل را انتخاب کنید.
+چسباندن از کلیپ‌بورد هم با همان فرمت (هر خط: شماره یا شماره,نام) کار می‌کند.
+""".trimIndent()
+            HELP_NAM -> "راهنمای نام شخصی (NAM)" to """
+اگر در اکسل برای هر شماره یک نام گذاشته‌اید، در متن پیام بنویسید:
+
+NAM
+
+اپلیکیشن هنگام ارسال، به‌جای NAM نام همان نفر را می‌گذارد.
+
+مثال متن:
+سلام NAM عزیز، سفارش شما ثبت شد. لغو 11
+
+برای علی می‌شود:
+سلام علی عزیز، سفارش شما ثبت شد. لغو 11
+
+نکته‌ها:
+• اگر نامی در اکسل نباشد، NAM خالی می‌شود.
+• وقتی NAM در متن باشد، هر پیام جداگانه ارسال می‌شود (نه یک درخواست گروهی).
+• بدون NAM همچنان همه شماره‌ها در یک درخواست ارسال می‌شوند.
+• برای پیامک تبلیغاتی، پایان متن باید «لغو 11» باشد.
+""".trimIndent()
+            HELP_VOICE -> "راهنمای پیام صوتی (audio_id)" to """
+فایل صوتی را نمی‌توان از داخل این اپ آپلود کرد.
+
+روش کار سیگنال:
+1) وارد پنل وب سیگنال شوید
+2) فایل صوتی (MP3 / WAV / M4A، حداکثر حدود ۶۰ ثانیه) را آپلود و تأیید کنید
+3) شناسه audio_id را از پنل کپی کنید
+4) همان عدد را در این کادر بچسبانید
+
+این اپ فقط audio_id را به سرور می‌فرستد؛ خود فایل روی سرور سیگنال است.
+
+دکمه «شناسه‌های صوتی قبلی» شناسه‌هایی که قبلاً در این گوشی استفاده کرده‌اید را نشان می‌دهد.
+""".trimIndent()
+            HELP_SOCIAL -> "راهنمای تصویر/ویدیو و شبکه اجتماعی" to """
+برای ارسال در پیام‌رسان‌ها (مثل بله، روبیکا، تلگرام):
+
+• Gateway: نام پلتفرم (مثلاً bale / rubika / telegram) — مقدار دقیق را از پنل بگیرید
+• Service ID: شناسه سرویس/اکانت شما در پنل
+• File ID: شناسه فایل تصویر یا ویدیو که قبلاً در پنل آپلود شده
+
+مثل صوت، فایل باید اول در پنل وب سیگنال آپلود شود؛ این اپ فقط شناسه‌ها را می‌فرستد.
+
+اگر فقط متن می‌خواهید، File ID را خالی بگذارید و متن را در بخش پیام بنویسید.
+""".trimIndent()
+            else -> "راهنما" to ""
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(body)
+            .setPositiveButton("باشه", null)
+            .show()
+    }
+
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 
     private fun alert(t: String) {
@@ -714,5 +774,9 @@ $mode
     companion object {
         private const val PICK_FILE = 41
         private const val PICK_RESTORE = 42
+        private const val HELP_NUMBERS = 1
+        private const val HELP_NAM = 2
+        private const val HELP_VOICE = 3
+        private const val HELP_SOCIAL = 4
     }
 }
