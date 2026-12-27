@@ -343,18 +343,16 @@ numbersSummary = v(R.id.numbersSummary); numbersHint = v(R.id.numbersHint)
         messageEdit.onChange { refreshMessageInfo() }
     }
 
-        private fun refreshMessageInfo() {
+    private fun refreshMessageInfo() {
         val text = messageEdit.text.toString()
         val info = Sms.info(text)
         val base = if (info.chars == 0) "" else
             "${fa(info.chars)} کاراکتر — ${fa(info.parts)} پیامک" + (if (info.unicode) " (متن فارسی: هر پیامک ۷۰ کاراکتر)" else "")
         val namTip = if (MessagePersonalize.needsPersonalization(text))
-            (if (base.isEmpty()) "" else "
-") + "NAM با نام هر گیرنده جایگزین می‌شود (ارسال تکی)"
+            (if (base.isEmpty()) "" else "\n") + "NAM با نام هر گیرنده جایگزین می‌شود (ارسال تکی)"
         else ""
         val suffixWarn = if (text.isNotBlank() && !hasUnsubscribeSuffix(text) && s.channel == 0)
-            (if (base.isEmpty() && namTip.isEmpty()) "" else "
-") + "⚠ پیام باید با «لغو 11» تمام شود"
+            (if (base.isEmpty() && namTip.isEmpty()) "" else "\n") + "⚠ پیام باید با «لغو 11» تمام شود"
         else ""
         messageInfo.text = base + namTip + suffixWarn
         messageInfo.setTextColor(
@@ -415,25 +413,22 @@ numbersSummary = v(R.id.numbersSummary); numbersHint = v(R.id.numbersHint)
         return null
     }
 
-        private fun confirmAndSend() {
+    private fun confirmAndSend() {
         problem()?.let { alert(it); return }
         val contacts = allContacts()
         if (contacts.isEmpty()) { alert("هیچ شماره‌ی معتبری وارد نشده است."); return }
         val msg = messageEdit.text.toString().trim()
         val personalize = s.channel == 0 && MessagePersonalize.needsPersonalization(msg)
         val parts = Sms.info(msg).parts
-        val warn = if (s.sender.isBlank()) "
-
-توجه: شماره‌ی فرستنده خالی است." else ""
+        val warn = if (s.sender.isBlank()) "\n\nتوجه: شماره‌ی فرستنده خالی است." else ""
         val mode = if (personalize)
             "هر پیام با نام شخصی‌سازی می‌شود (NAM) و جداگانه ارسال می‌گردد."
         else
             "همه شماره‌ها در یک درخواست ارسال می‌شوند."
+        val body = "پیام برای ${fa(contacts.size)} شماره ارسال شود؟\n$mode\nهر پیام حدود ${fa(parts)} صفحه است.$warn"
         AlertDialog.Builder(this)
             .setTitle("ارسال")
-            .setMessage("پیام برای ${fa(contacts.size)} شماره ارسال شود؟
-$mode
-هر پیام حدود ${fa(parts)} صفحه است.$warn")
+            .setMessage(body)
             .setPositiveButton("ارسال") { _, _ ->
                 if (s.channel == 1) s.rememberAudio(s.audioId)
                 if (s.channel == 2 && s.fileId.isNotBlank()) s.rememberFile(s.fileId)
